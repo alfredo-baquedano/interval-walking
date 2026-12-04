@@ -1,0 +1,12 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {command,parseStatus,makePlan,Timeline,CommandQueue,speedValue} from './core.js';
+const config={slow:3,fast:5,slowMinutes:0.1,fastMinutes:0.1,rounds:2};
+test('speed bounds and precision reject unsafe or invalid input',()=>{for(const n of [-1,0,6.1,NaN,Infinity,1.23,''])assert.throws(()=>speedValue(n));assert.equal(speedValue('3.5'),3.5);});
+test('command encoding and stop packet',()=>{assert.deepEqual([...command(1,30)],[247,162,1,30,193,253]);assert.deepEqual([...command(1,0)],[247,162,1,0,163,253]);});
+test('telemetry validates framing and checksum',()=>{const p=new Uint8Array([248,162,1,30,1,0,0,60,0,0,123,0,1,0,0,0,253]);p[p.length-2]=p.slice(1,-2).reduce((a,b)=>a+b,0)&255;assert.deepEqual(parseStatus(p),{speed:3,mode:1,seconds:60,distance:1.23,steps:256});p[3]=40;assert.equal(parseStatus(p),null);assert.equal(parseStatus(new Uint8Array(2)),null);});
+test('plan validation',()=>{assert.equal(makePlan(config).length,4);for(const c of [{rounds:0},{rounds:1.2},{slowMinutes:0},{fastMinutes:Infinity},{fast:7}])assert.throws(()=>makePlan({...config,...c}));});
+test('interval boundaries, pause remaining time, resume and completion',()=>{const t=new Timeline(makePlan({...config,rounds:1}));t.start(1000);t.tick(3000);t.pause(4000);assert.equal(t.remaining,3000);t.start(10000);assert.equal(t.tick(12000),'idle');assert.equal(t.tick(13000),'next');assert.equal(t.stage.speed,5);t.tick(17000);assert.equal(t.tick(19000),'complete');assert.equal(t.state,'complete');});
+test('suspension never skips ahead to a faster stage',()=>{const t=new Timeline(makePlan(config));t.start(0);assert.equal(t.tick(20000),'late');assert.equal(t.index,0);assert.equal(t.state,'paused');});
+test('stop invalidates queued starts and speeds',async()=>{const writes=[];const q=new CommandQueue(async bytes=>writes.push([...bytes]),0);const old=q.send(command(4,1));q.invalidate();const stop=q.send(command(1,0));await assert.rejects(old,/cancelled/);await stop;assert.deepEqual(writes,[[247,162,1,0,163,253]]);});
+test('queue recovers after failed write for stop attempt',async()=>{let count=0;const q=new CommandQueue(async()=>{if(++count===1)throw Error('write failed');},0);await assert.rejects(q.send(command(4,1)));q.invalidate();await q.send(command(1,0));assert.equal(count,2);});
